@@ -8,7 +8,7 @@ from model_bakery import baker
 
 from badges.forms import BadgeAssertionForm
 from competencies.models import Competency
-from courses.forms import CourseForm, CourseStudentForm, CourseStudentStaffForm, SemesterForm
+from courses.forms import BlockForm, CourseForm, CourseStudentForm, CourseStudentStaffForm, SemesterForm
 from courses.models import Block, Course, CourseStudent, Semester
 from hackerspace_online.tests.utils import ByteDeckTenantTestCase
 from quest_manager.forms import SubmissionQuickReplyFormStudent
@@ -156,6 +156,28 @@ class CourseStudentStaffFormTest(ByteDeckTenantTestCase):
         self.assertEqual(
             set(form.fields['semester'].queryset), set(Semester.objects.open()),
         )
+
+
+class BlockFormTest(ByteDeckTenantTestCase):
+    """The group form's Current Teacher field."""
+
+    def test_current_teacher__is_a_searchable_dropdown(self):
+        """The teacher is picked from a select2 dropdown, which can be typed into to find one, as
+        the app's other choices of a user are."""
+        self.assertIsInstance(BlockForm().fields['current_teacher'].widget, Select2Widget)
+
+    def test_current_teacher__lists_the_teachers_alphabetically(self):
+        """The teachers are listed by username, whatever their case, rather than in the order their
+        accounts were made, and students are not offered."""
+        for username in ('zara', 'Amir', 'bea'):
+            User.objects.create_user(username, is_staff=True)
+        User.objects.create_user('a_student')
+
+        teachers = [label for value, label in BlockForm().fields['current_teacher'].choices if value]
+
+        self.assertIn('Amir', teachers)
+        self.assertNotIn('a_student', teachers)
+        self.assertEqual(teachers, sorted(teachers, key=str.lower))
 
 
 class SemesterFormTest(ByteDeckTenantTestCase):
