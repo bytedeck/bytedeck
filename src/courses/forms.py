@@ -1,6 +1,7 @@
 from collections import Counter
 
 from django import forms
+from django.db.models.functions import Lower
 from django.forms.formsets import DELETION_FIELD_NAME
 
 from crispy_forms.helper import FormHelper
@@ -444,18 +445,32 @@ ExcludedDateFormset = forms.modelformset_factory(
 
 
 class BlockForm(forms.ModelForm):
+    """The group create and update form.
+
+    The Current Teacher is picked from a select2 dropdown that can be typed into to find a teacher,
+    as the app's other choices of a user are, with the teachers listed alphabetically. A new group
+    starts out with the deck owner as its teacher.
+    """
 
     class Meta:
         model = Block
         fields = '__all__'
         widgets = {
             'start_time': TimePickerInput,
-            'end_time': TimePickerInput
+            'end_time': TimePickerInput,
+            # select2 shows an optional field's empty choice as its placeholder, so without one
+            # a group with no teacher would read as a blank box
+            'current_teacher': Select2Widget(attrs={'data-theme': 'bootstrap', 'data-placeholder': 'No teacher'}),
         }
 
     def __init__(self, *args, **kwargs):
+        """Default the teacher to the deck owner, and list the teachers by username."""
         super().__init__(*args, **kwargs)
-        self.fields['current_teacher'].initial = SiteConfig.get().deck_owner.pk
+        teacher = self.fields['current_teacher']
+        teacher.initial = SiteConfig.get().deck_owner.pk
+        # The field already holds only staff (the model's limit_choices_to); this keeps that and
+        # orders them by the username each is shown as, whatever its case.
+        teacher.queryset = teacher.queryset.order_by(Lower('username'))
 
 
 class CourseForm(forms.ModelForm):

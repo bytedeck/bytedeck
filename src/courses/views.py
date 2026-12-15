@@ -1017,7 +1017,14 @@ class SemesterActivate(NonPublicOnlyViewMixin, LoginRequiredMixin, View):
 
 @method_decorator(staff_member_required, name='dispatch')
 class BlockList(NonPublicOnlyViewMixin, LoginRequiredMixin, ListView):
+    """The deck's groups, for staff.
+
+    They come out active first and inactive after, each lot in order of name, so the groups in use
+    sit together at the top. The table can still be sorted by any column in the browser; this is
+    the order it opens in.
+    """
     model = Block
+    ordering = ['-active', 'name']
 
 
 @method_decorator(staff_member_required, name='dispatch')

@@ -2168,6 +2168,21 @@ class BlockViewTests(ByteDeckTenantTestCase):
         # Should contain one block
         self.assertEqual(response.context['object_list'].count(), 1)
 
+    def test_BlockList_view__lists_active_groups_first_then_by_name(self):
+        """The list opens with the active groups before the inactive ones, each in order of name,
+        so the groups in use are together at the top."""
+        Block.objects.all().delete()
+        for name, active in (('Period 3', True), ('Period 1', False), ('Period 2', True), ('Period 0', False)):
+            baker.make(Block, name=name, active=active)
+        self.client.force_login(self.test_teacher)
+
+        response = self.assert200('courses:block_list')
+
+        self.assertEqual(
+            [block.name for block in response.context['object_list']],
+            ['Period 2', 'Period 3', 'Period 0', 'Period 1'],
+        )
+
     def test_BlockCreate_view__staff_can_create(self):
         """ Admin should be able to create a block """
         self.client.force_login(self.test_teacher)
