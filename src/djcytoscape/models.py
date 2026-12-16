@@ -8,7 +8,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
 from django.urls import reverse
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
@@ -725,6 +725,11 @@ class CytoScape(models.Model):
         # if this is a transition node (to a new map), format it and link it.
         if not initial_node and self.is_transition_node(new_node):
             new_node.convert_to_transition_node(obj, self)
+            # A quest or badge marked "Map transition" leads to a map of its own, which
+            # generate_transition_maps makes once this one is saved, if it doesn't exist yet.
+            # A node that only ends the map by its label ('~' or '*') has no map made for it.
+            if map_transition:
+                self.transition_objects[new_node.selector_id] = obj
 
         return new_node, created
 
@@ -1011,9 +1016,40 @@ class CytoScape(models.Model):
         )
         scape.save()
         scape.calculate_nodes()
+        scape.generate_transition_maps()
         return scape
 
+    def generate_transition_maps(self):
+        """Generate the map each of this map's map transitions links to, where it doesn't exist yet.
+
+        A quest or badge marked "Map transition" ends this map and links to a map that starts
+        from it (`CytoElement.convert_to_transition_node`). That map is made here, named for the
+        object and with this map as its parent, so a teacher marking a transition doesn't have
+        to make it by hand, and a student following the link finds a map rather than a 404. A
+        transition whose map exists keeps it as it is. Each new map makes its own transitions'
+        maps in turn, and a transition already having a map stops the chain, so it ends.
+
+        Run after this map's nodes are calculated (`calculate_nodes` lists the transitions) and
+        saved: generating a map takes a while, and doing it inside the regeneration's
+        transaction would hold this map's row (see `regenerate`) for all of it.
+        """
+        for obj in getattr(self, 'transition_objects', {}).values():
+            ct = ContentType.objects.get_for_model(obj)
+            if CytoScape.objects.filter(initial_content_type=ct, initial_object_id=obj.pk).exists():
+                continue
+            try:
+                # A savepoint, so a refusal below leaves any transaction around this intact.
+                with transaction.atomic():
+                    CytoScape.generate_map(obj, str(obj), parent_scape=self)
+            except IntegrityError:
+                # Another map's recalculation made this one since the check above, and the
+                # one-map-per-object rule (Meta.unique_together) refused a second: it exists.
+                continue
+
     def calculate_nodes(self,):
+
+        # The map transitions met on the way, for generate_transition_maps
+        self.transition_objects = {}
 
         # Create the starting node from the initial quest, and a link back to the parent map if there is one
         first_node = self.create_first_node(self.initial_content_object)
@@ -1083,3 +1119,5 @@ class CytoScape(models.Model):
             # so a delete made in it would be undone along with everything else.
             self.delete()
             raise
+
+        self.generate_transition_maps()

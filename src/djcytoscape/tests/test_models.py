@@ -6,7 +6,7 @@ from unittest.mock import patch
 from django.core.exceptions import ValidationError
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 
@@ -1016,3 +1016,91 @@ class GenerateLabelTest(ByteDeckTenantTestCase):
         quest = baker.make(Quest, name='Say "hi"', xp=2, xp_can_be_entered_by_students=False)
 
         self.assertEqual(CytoScape.generate_label(quest), 'Say "hi" (2)')
+
+
+class TransitionMapGenerationTest(ByteDeckTenantTestCase):
+    """A map transition (a quest or badge marked "Map transition") leads to a map of its own, which
+    is generated when a map reaching the transition is generated or recalculated, if it doesn't
+    exist yet."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """A start quest, then a badge marked as a map transition that needs it, then a quest that
+        needs the badge, which belongs on the badge's map rather than the start quest's."""
+        cls.start = baker.make(Quest, name='Start')
+        cls.badge = baker.make('badges.Badge', name='Godot TDM', map_transition=True)
+        Prereq.add_simple_prereq(cls.badge, cls.start)
+        cls.after = baker.make(Quest, name='After the badge')
+        Prereq.add_simple_prereq(cls.after, cls.badge)
+        cls.badge_ct = ContentType.objects.get_for_model(cls.badge)
+
+    def _map_of(self, obj):
+        """The map starting from obj, or None."""
+        return CytoScape.objects.filter(
+            initial_content_type=ContentType.objects.get_for_model(obj), initial_object_id=obj.pk,
+        ).first()
+
+    def test_generate_map__generates_the_map_a_transition_links_to(self):
+        """Generating a map that reaches a map transition also generates the transition's map,
+        named for it and with this map as its parent, holding what comes after it."""
+        scape = CytoScape.generate_map(self.start, 'Start map')
+
+        badge_map = self._map_of(self.badge)
+        self.assertIsNotNone(badge_map)
+        self.assertEqual(badge_map.name, 'Godot TDM')
+        self.assertEqual(badge_map.parent_scape, scape)
+        self.assertTrue(
+            badge_map.cytoelement_set.filter(selector_id=CytoElement.generate_selector_id(self.after)).exists()
+        )
+
+    def test_regenerate__generates_the_map_for_a_transition_marked_after_the_map_was_made(self):
+        """A badge marked as a map transition after the map it's on was made gets its map when that
+        map is recalculated, which saving the badge queues."""
+        Badge = type(self.badge)
+        Badge.objects.filter(pk=self.badge.pk).update(map_transition=False)
+        scape = CytoScape.generate_map(self.start, 'Start map')
+        self.assertIsNone(self._map_of(self.badge))
+
+        Badge.objects.filter(pk=self.badge.pk).update(map_transition=True)
+        scape.regenerate()
+
+        badge_map = self._map_of(self.badge)
+        self.assertIsNotNone(badge_map)
+        self.assertEqual(badge_map.parent_scape, scape)
+
+    def test_regenerate__leaves_a_transition_map_that_already_exists(self):
+        """A transition whose map already exists keeps that map, as it is: no second map is made."""
+        existing = CytoScape.generate_map(self.badge, 'My own name for it')
+        scape = CytoScape.generate_map(self.start, 'Start map')
+
+        scape.regenerate()
+
+        self.assertEqual(
+            CytoScape.objects.filter(initial_content_type=self.badge_ct, initial_object_id=self.badge.pk).count(), 1,
+        )
+        existing.refresh_from_db()
+        self.assertEqual(existing.name, 'My own name for it')
+        self.assertIsNone(existing.parent_scape)
+
+    def test_generate_transition_maps__skips_a_map_another_regeneration_made_first(self):
+        """When another recalculation creates the transition's map between the check and the
+        create, the database's one-map-per-object rule refuses the second, and the map this
+        recalculation was building is left as it is rather than failing."""
+        scape = CytoScape.generate_map(self.start, 'Start map')
+        self._map_of(self.badge).delete()
+
+        with patch.object(CytoScape, 'generate_map', side_effect=IntegrityError):
+            scape.generate_transition_maps()
+
+        self.assertIsNone(self._map_of(self.badge))
+
+    def test_generate_map__no_map_for_a_tilde_named_quest(self):
+        """A quest whose name starts with '~' still ends a map (the old way of marking a break),
+        but only a quest or badge marked "Map transition" has its next map generated."""
+        tilde = baker.make(Quest, name='~Continue elsewhere')
+        Prereq.add_simple_prereq(tilde, self.start)
+
+        CytoScape.generate_map(self.start, 'Start map')
+
+        self.assertIsNone(self._map_of(tilde))
+
