@@ -1,4 +1,3 @@
-from django.core.cache import cache
 from django.dispatch import receiver
 from django.db.models.signals import post_save, post_delete
 
@@ -9,7 +8,7 @@ from quest_manager.models import Category, Quest
 from courses.models import Rank
 from prerequisites.models import Prereq
 
-from djcytoscape.tasks import MAP_REGENERATION_DELAY, MAP_REGENERATION_PENDING_TIMEOUT, pending_regeneration_key, regenerate_map
+from djcytoscape.tasks import queue_regeneration
 from utilities.signals import disable_for_loaddata
 
 
@@ -30,19 +29,9 @@ def regenerate_related_maps(instance):
     if not SiteConfig.get().map_auto_update:
         return
 
-    # get the maps with something to redraw, claiming each one that has no regeneration
-    # waiting yet. cache.add writes only where the key is absent, so of several saves
-    # arriving together exactly one claims a given map and the rest are collapsed into the
-    # rebuild it queues.
-    map_ids_to_regenerate = [
-        map_id for map_id in CytoScape.objects.get_maps_to_regenerate_for(instance).values_list('id', flat=True)
-        if cache.add(pending_regeneration_key(map_id), True, MAP_REGENERATION_PENDING_TIMEOUT)
-    ]
-    if not map_ids_to_regenerate:
-        return
-
-    # run task in background, once the rest of this run of saves has had time to land
-    regenerate_map.apply_async(args=[map_ids_to_regenerate], countdown=MAP_REGENERATION_DELAY, queue='default')
+    # the maps with something to redraw; of several saves arriving together, the first claims
+    # each map and the rest are collapsed into the rebuild it queues
+    queue_regeneration(CytoScape.objects.get_maps_to_regenerate_for(instance).values_list('id', flat=True))
 
 
 @receiver([post_save, post_delete], sender=Badge)

@@ -6,15 +6,18 @@ from unittest.mock import patch
 from django.core.exceptions import ValidationError
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, OperationalError, connection
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 
 from model_bakery import baker
 
 from djcytoscape.models import CytoElement, CytoScape, TempCampaign, TempCampaignNode, clean_JSON
+from djcytoscape.tasks import MAP_REGENERATION_DELAY
+from djcytoscape.tests.utils import simulate_regeneration_starting
 from prerequisites.models import Prereq
 from quest_manager.models import Quest, Category
+from siteconfig.models import SiteConfig
 
 from hackerspace_online.shell_utils import generate_quests
 from hackerspace_online.tests.utils import ByteDeckTenantTestCase
@@ -1089,10 +1092,93 @@ class TransitionMapGenerationTest(ByteDeckTenantTestCase):
         scape = CytoScape.generate_map(self.start, 'Start map')
         self._map_of(self.badge).delete()
 
-        with patch.object(CytoScape, 'generate_map', side_effect=IntegrityError):
+        with patch.object(CytoScape, 'save', side_effect=IntegrityError):
             scape.generate_transition_maps()
 
         self.assertIsNone(self._map_of(self.badge))
+
+    def test_generate_map__shortens_a_long_parent_name_in_the_back_link(self):
+        """A map's name can be longer than a node's label allows, so the link back to it from a
+        transition's map shortens the name, and the transition's map is still made."""
+        long_name = 'A map name exactly fifty characters long, at most!'
+        self.assertEqual(len(long_name), 50)
+
+        scape = CytoScape.generate_map(self.start, long_name)
+
+        back_link = self._map_of(self.badge).cytoelement_set.get(classes='link parent-map')
+        self.assertLessEqual(len(back_link.label), CytoElement._meta.get_field('label').max_length)
+        self.assertTrue(back_link.label.endswith('... Quest Map'))
+        self.assertTrue(long_name.startswith(back_link.label.removesuffix('... Quest Map')))
+        self.assertEqual(back_link.href, f'/maps/{scape.id}/')
+
+    def test_generate_map__keeps_a_short_parent_name_whole_in_the_back_link(self):
+        """A parent map name that fits is shown whole in the link back to it."""
+        CytoScape.generate_map(self.start, 'Start map')
+
+        back_link = self._map_of(self.badge).cytoelement_set.get(classes='link parent-map')
+        self.assertEqual(back_link.label, 'Start map Quest Map')
+
+    def test_generate_transition_maps__a_failing_transition_map_leaves_the_others(self):
+        """A database error making one transition's map is logged and skips only that map: the
+        map being recalculated, and its other transitions' maps, are made as usual."""
+        other_badge = baker.make('badges.Badge', name='Second transition', map_transition=True)
+        Prereq.add_simple_prereq(other_badge, self.start)
+        original = CytoScape.generate_transition_map
+
+        def fail_for_the_first_badge(scape, selector_id, obj):
+            """Fail as the database would (a deadlock, say) for the first badge only."""
+            if obj == self.badge:
+                raise OperationalError('deadlock detected')
+            return original(scape, selector_id, obj)
+
+        with patch.object(CytoScape, 'generate_transition_map', autospec=True, side_effect=fail_for_the_first_badge):
+            with self.assertLogs('djcytoscape.models', level='ERROR') as logs:
+                scape = CytoScape.generate_map(self.start, 'Start map')
+
+        self.assertIsNone(self._map_of(self.badge))
+        self.assertIsNotNone(self._map_of(other_badge))
+        self.assertTrue(CytoScape.objects.filter(pk=scape.pk).exists())
+        self.assertIn('Godot TDM', logs.output[0])
+
+    def test_generate_transition_maps__skips_a_transition_since_removed_from_the_map(self):
+        """A transition this recalculation found, but which a later one has since taken off the
+        map (its flag cleared), has no map made for it: what the map holds now decides."""
+        scape = CytoScape.generate_map(self.start, 'Start map')
+        self._map_of(self.badge).delete()
+        scape.cytoelement_set.filter(selector_id=CytoElement.generate_selector_id(self.badge)).update(is_transition=False)
+
+        with CaptureQueriesContext(connection) as queries:
+            scape.generate_transition_maps()
+
+        self.assertIsNone(self._map_of(self.badge))
+        # checked holding the map's row, so no recalculation of it lands between the check and the new map
+        self.assertTrue(any('FOR UPDATE' in query['sql'] for query in queries.captured_queries))
+
+    @patch('djcytoscape.tasks.regenerate_map.apply_async')
+    def test_generate_transition_maps__queues_a_rebuild_of_each_new_map(self, task):
+        """Each new transition map is rebuilt once it is saved, so a quest edited while it was
+        being made (when no saved map drew that quest yet, for the edit to queue a rebuild of)
+        is drawn as edited."""
+        with self.captureOnCommitCallbacks(execute=True):
+            CytoScape.generate_map(self.start, 'Start map')
+
+        badge_map = self._map_of(self.badge)
+        simulate_regeneration_starting(badge_map.id)
+        task.assert_called_once_with(args=[[badge_map.id]], countdown=MAP_REGENERATION_DELAY, queue='default')
+
+    @patch('djcytoscape.tasks.regenerate_map.apply_async')
+    def test_generate_transition_maps__no_rebuild_while_maps_do_not_update_themselves(self, task):
+        """With automatic map updates off, an edit doesn't rebuild a map either, so a new
+        transition map isn't rebuilt for one."""
+        config = SiteConfig.get()
+        config.map_auto_update = False
+        config.save()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            CytoScape.generate_map(self.start, 'Start map')
+
+        self.assertIsNotNone(self._map_of(self.badge))
+        task.assert_not_called()
 
     def test_generate_map__no_map_for_a_tilde_named_quest(self):
         """A quest whose name starts with '~' still ends a map (the old way of marking a break),

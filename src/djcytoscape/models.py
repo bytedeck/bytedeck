@@ -1,5 +1,7 @@
 import json
+import logging
 import re
+from functools import partial
 
 import random
 from badges.models import Badge
@@ -8,7 +10,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
 from django.urls import reverse
-from django.db import IntegrityError, models, transaction
+from django.db import DatabaseError, IntegrityError, models, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
@@ -16,6 +18,9 @@ from django.utils.html import format_html, format_html_join
 from url_or_relative_url_field.fields import URLOrRelativeURLField
 
 from quest_manager.models import Category
+from siteconfig.models import SiteConfig
+
+logger = logging.getLogger(__name__)
 
 
 def clean_JSON(dirty_json_str):
@@ -678,7 +683,7 @@ class CytoScape(models.Model):
             parent_node, _ = CytoElement.objects.get_or_create(
                 scape=self,
                 group=CytoElement.NODES,
-                label=f"{self.parent_scape.name} Quest Map",
+                label=self.back_link_label(self.parent_scape),
                 href=reverse('maps:quest_map', args=[self.parent_scape.id]),
                 classes='link parent-map'
             )
@@ -693,7 +698,47 @@ class CytoScape(models.Model):
 
         return first_node
 
+    @staticmethod
+    def back_link_label(parent_scape):
+        """The label of the node linking a map back to its parent map: the parent's name and
+        " Quest Map".
+
+        A map's name can be longer than a node's label allows (a quest's or badge's map is named
+        for it, and a map named on the form can be longer still), so a name that doesn't fit is
+        cut short with an ellipsis. Only the label is shortened: the node links to the parent
+        map by its id.
+
+        Args:
+            parent_scape (CytoScape): the map linked back to.
+
+        Returns:
+            str: the label, no longer than `CytoElement.label` allows.
+        """
+        suffix = " Quest Map"
+        max_length = CytoElement._meta.get_field('label').max_length
+        name = parent_scape.name
+        if len(name) + len(suffix) > max_length:
+            name = name[:max_length - len(suffix) - 3] + "..."
+        return name + suffix
+
     def create_node_from_object(self, obj, initial_node=False):
+        """Get or create the node drawing `obj` on this map, and if it is a map transition, link
+        it to the map that starts from it.
+
+        A quest or badge marked "Map transition" (other than this map's own first node) ends this
+        map: its node links to the map starting from it, and the object is added to
+        `transition_objects` (which `calculate_nodes` sets up) so that `generate_transition_maps`
+        can make that map once this one is drawn.
+
+        Args:
+            obj: the Quest, Badge or Rank to draw.
+            initial_node (bool): True for the node this map starts from, which is never treated
+                as a transition (it is where the previous map's transition leads).
+
+        Returns:
+            tuple[CytoElement, bool]: the node, and whether it was created (False if this map
+            already had a node for `obj`).
+        """
         # If node node doesn't exist already, create a new one
 
         # check for an icon
@@ -1007,7 +1052,18 @@ class CytoScape(models.Model):
 
     @staticmethod
     def generate_map(initial_object, name, parent_scape=None, autobreak=True):
+        """Create a map starting from `initial_object` and draw it, then make the maps its map
+        transitions lead to (`generate_transition_maps`).
 
+        Args:
+            initial_object: the Quest, Badge or Rank the map starts from.
+            name (str): the map's name.
+            parent_scape (CytoScape): the map this one links back to, if any.
+            autobreak (bool): whether a map transition ends the map (see `is_transition_node`).
+
+        Returns:
+            CytoScape: the new map.
+        """
         scape = CytoScape(
             name=name,
             initial_content_object=initial_object,
@@ -1032,22 +1088,90 @@ class CytoScape(models.Model):
         Run after this map's nodes are calculated (`calculate_nodes` lists the transitions) and
         saved: generating a map takes a while, and doing it inside the regeneration's
         transaction would hold this map's row (see `regenerate`) for all of it.
+
+        Each new map is made and saved in a transaction of its own (`generate_transition_map`),
+        and only then makes its own transitions' maps. So a transaction holds no more than the
+        one map it is making: two recalculations making maps for each other's transitions
+        never wait on each other's unsaved maps. A database error making one map is logged and
+        skips just that map, so it doesn't stop this map's recalculation, or a batch of them
+        (`regenerate_all_maps`), with this map already saved.
         """
-        for obj in getattr(self, 'transition_objects', {}).values():
-            ct = ContentType.objects.get_for_model(obj)
-            if CytoScape.objects.filter(initial_content_type=ct, initial_object_id=obj.pk).exists():
-                continue
+        for selector_id, obj in getattr(self, 'transition_objects', {}).items():
             try:
-                # A savepoint, so a refusal below leaves any transaction around this intact.
-                with transaction.atomic():
-                    CytoScape.generate_map(obj, str(obj), parent_scape=self)
-            except IntegrityError:
-                # Another map's recalculation made this one since the check above, and the
-                # one-map-per-object rule (Meta.unique_together) refused a second: it exists.
+                new_map = self.generate_transition_map(selector_id, obj)
+            except DatabaseError:
+                logger.exception("Could not generate the map for the map transition %s on map %s", obj, self.pk)
                 continue
+            if new_map is not None:
+                new_map.generate_transition_maps()
+
+    def generate_transition_map(self, selector_id, obj):
+        """Make and save the map that starts from `obj`, a map transition on this map, if this
+        map still links to it and the map doesn't exist yet.
+
+        `calculate_nodes` found the transition, but this map may have been recalculated since,
+        without it (the object no longer marked "Map transition"). So the check is made against
+        this map as saved, holding its row (as `regenerate` does) so that no recalculation of it
+        is saved while the new map is made.
+
+        Once the new map is saved, a rebuild of it is queued, as saving a quest on it would. A
+        quest saved while the new map was being drawn found no saved map drawing it to queue a
+        rebuild of, so without this the map would keep the quest as it was until something
+        else rebuilt it.
+
+        Args:
+            selector_id (str): the transition's node on this map (`CytoElement.selector_id`).
+            obj: the Quest or Badge the transition is for.
+
+        Returns:
+            CytoScape: the new map, or None if none was made.
+
+        Raises:
+            DatabaseError: if the database refuses the new map for a reason other than it
+                existing already.
+        """
+        ct = ContentType.objects.get_for_model(obj)
+        if CytoScape.objects.filter(initial_content_type=ct, initial_object_id=obj.pk).exists():
+            return None
+        try:
+            # A savepoint, so a refusal below leaves any transaction around this intact.
+            with transaction.atomic():
+                # A map deleted since it was drawn has no row to hold and no nodes left.
+                held = CytoScape.objects.select_for_update().filter(pk=self.pk).exists()
+                if not held or not self.cytoelement_set.filter(selector_id=selector_id, is_transition=True).exists():
+                    return None
+                new_map = CytoScape(name=str(obj), initial_content_object=obj, parent_scape=self)
+                new_map.save()
+                new_map.calculate_nodes()
+        except IntegrityError:
+            # Another map's recalculation made this one since the check above, and the
+            # one-map-per-object rule (Meta.unique_together) refused a second: it exists.
+            return None
+        transaction.on_commit(partial(CytoScape.queue_rebuild, new_map.pk))
+        return new_map
+
+    @staticmethod
+    def queue_rebuild(map_id):
+        """Queue a regeneration of a map, as saving a quest on it would, if maps update
+        themselves on this deck (`SiteConfig.map_auto_update`).
+
+        Args:
+            map_id (int): the map's id.
+        """
+        # Imported here: the tasks module imports this one.
+        from djcytoscape.tasks import queue_regeneration
+
+        if SiteConfig.get().map_auto_update:
+            queue_regeneration([map_id])
 
     def calculate_nodes(self,):
+        """Draw this map: create its nodes and edges, starting from its initial object and
+        following what each object leads to, then save it with its cached JSON.
 
+        Also sets up `transition_objects`, the map transitions met on the way (filled by
+        `create_node_from_object`), which `generate_transition_maps` makes maps for once this
+        map is saved.
+        """
         # The map transitions met on the way, for generate_transition_maps
         self.transition_objects = {}
 
