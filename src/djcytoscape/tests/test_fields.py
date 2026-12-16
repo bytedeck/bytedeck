@@ -5,7 +5,7 @@ from queryset_sequence import QuerySetSequence
 from django.contrib.auth import get_user_model
 from model_bakery import baker
 
-from djcytoscape.forms import GenerateQuestMapForm
+from djcytoscape.forms import GenerateQuestMapForm, QuestMapForm
 from djcytoscape.models import CytoScape
 from hackerspace_online.tests.utils import ByteDeckTenantTestCase
 
@@ -74,3 +74,41 @@ class GFKSelect2WidgetSelectedChoiceTest(ByteDeckTenantTestCase):
 
         self.assertEqual(widget.choices, [(f'{quest_ct}-{quest.id}', 'A quest to start from')])
 
+
+
+class QuestMapFormInitialObjectTest(ByteDeckTenantTestCase):
+    """The Initial Object of the form editing a map."""
+
+    def setUp(self):
+        """A map starting from a quest, and another map starting from another quest."""
+        self.quest = baker.make('quest_manager.Quest', name='Where this map starts')
+        self.scape = CytoScape.generate_map(self.quest, 'This map')
+        self.other_quest = baker.make('quest_manager.Quest', name='Where another map starts')
+        CytoScape.generate_map(self.other_quest, 'Another map')
+        self.quest_ct = ContentType.objects.get_for_model(self.quest).id
+
+    def _data(self, initial_object):
+        """Form data editing the map, with initial_object as its Initial Object."""
+        return {'name': 'This map', 'initial_content_object': f'{self.quest_ct}-{initial_object.id}', 'autobreak': True}
+
+    def test_QuestMapForm__shows_the_maps_own_initial_object(self):
+        """The map's own Initial Object is drawn as the dropdown's selected option, although the
+        field leaves out every object a map already starts from."""
+        rendered = str(QuestMapForm(instance=self.scape)['initial_content_object'])
+
+        self.assertInHTML(
+            f'<option value="{self.quest_ct}-{self.quest.id}" selected>Where this map starts</option>', rendered,
+        )
+
+    def test_QuestMapForm__accepts_the_maps_own_initial_object_unchanged(self):
+        """The map can be saved with its Initial Object as it is."""
+        form = QuestMapForm(data=self._data(self.quest), instance=self.scape)
+
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_QuestMapForm__refuses_another_maps_initial_object(self):
+        """An object another map starts from is still not offered."""
+        form = QuestMapForm(data=self._data(self.other_quest), instance=self.scape)
+
+        self.assertFalse(form.is_valid())
+        self.assertIn('initial_content_object', form.errors)

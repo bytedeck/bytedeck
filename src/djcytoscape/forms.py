@@ -20,6 +20,22 @@ class CytoscapeGFKChoiceField(AllowedGFKChoiceField):
         what the dynamically loaded list would have produced
     """
 
+    # The map a form is editing, whose own Initial Object is offered (see offer_the_initial_object_of)
+    edited_map = None
+
+    def offer_the_initial_object_of(self, scape):
+        """Offer `scape`'s own Initial Object as well, for a form editing that map.
+
+        The field leaves out every object a map already starts from, which would include the
+        edited map's own: the form would then show no Initial Object, and refuse to be saved
+        with it unchanged. Objects other maps start from are still left out.
+
+        Args:
+            scape (CytoScape): the map being edited.
+        """
+        self.edited_map = scape
+        self.queryset = self._build_querysetsequence()
+
     def overridden_querysetsequence(self, querysetsequence: QuerySetSequence) -> QuerySetSequence:
         """Apply custom filtering and returns overridden QuerySetSequence instance"""
         queryset_models = []
@@ -28,13 +44,12 @@ class CytoscapeGFKChoiceField(AllowedGFKChoiceField):
             model = qs.model
             # do not use Quest, Rank or Badge as an initial object,
             # if it is already an intitial object for another map
+            other_maps = CytoScape.objects.filter(initial_content_type=ContentType.objects.get_for_model(model))
+            if self.edited_map is not None:
+                other_maps = other_maps.exclude(pk=self.edited_map.pk)
             queryset_models.append(
                 # use existing queryset, with all previously applied filtering and custom queries
-                qs.exclude(
-                    pk__in=CytoScape.objects.filter(
-                        initial_content_type=ContentType.objects.get_for_model(model),
-                    ).values_list('initial_object_id', flat=True)
-                )
+                qs.exclude(pk__in=other_maps.values_list('initial_object_id', flat=True))
             )
         # aggregate querysets
         return QuerySetSequence(*queryset_models)
@@ -102,6 +117,8 @@ class QuestMapForm(GenerateQuestMapForm, forms.ModelForm):
 
         # prevent recursive maps
         self.fields['parent_scape'].queryset = self.fields['parent_scape'].queryset.exclude(id=self.instance.id)
+
+        self.fields['initial_content_object'].offer_the_initial_object_of(self.instance)
 
     # save with ModelForm default instead of CytoScape.generate_map()
     def save(self, **kwargs):
