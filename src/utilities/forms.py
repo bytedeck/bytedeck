@@ -39,11 +39,18 @@ class FutureModelForm(forms.ModelForm):
     """
 
     def __init__(self, *args, **kwargs):
-        """Override that uses a form field's ``value_from_object()``."""
+        """Override that uses a form field's ``value_from_object()``.
+
+        A value passed in ``initial`` is kept over the instance's, as a ModelForm keeps it for
+        its own fields: a form for a new object has nothing to read from its instance, and a
+        view pre-filling one (the generate-map form, given the object a map link was for) needs
+        its value to reach the field.
+        """
         super().__init__(*args, **kwargs)
+        passed_initial = kwargs.get('initial') or {}
 
         for name, field in self.fields.items():
-            if not hasattr(field, 'value_from_object'):
+            if not hasattr(field, 'value_from_object') or name in passed_initial:
                 continue
 
             try:

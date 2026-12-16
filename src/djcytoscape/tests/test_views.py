@@ -486,6 +486,24 @@ class QuestMapAccessAndInterlinkTests(ByteDeckTenantTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, 'djcytoscape/generate_new_form.html')
 
+    def test_quest_map_interlink__staff_missing_map_prefills_the_initial_object(self):
+        """The generate-map form a missing map's link opens starts with the object the link was
+        for as its Initial Object, already chosen and drawn in the dropdown, beside the map the
+        link was on as its parent. Before, the form's base class replaced the object with the
+        new map's own (none), so the teacher had to find it again."""
+        unmapped_quest = baker.make('quest_manager.Quest', name='Next quest')
+        self.client.force_login(self.teacher)
+
+        response = self.client.get(reverse(
+            'djcytoscape:quest_map_interlink',
+            args=[self.quest_ct.id, unmapped_quest.id, self.map.id],
+        ))
+
+        form = response.context['form']
+        self.assertEqual(form.initial['initial_content_object'], unmapped_quest)
+        self.assertEqual(form.initial['parent_scape'], self.map)
+        self.assertContains(response, f'<option value="{self.quest_ct.id}-{unmapped_quest.id}" selected>Next quest</option>', html=True)
+
     def test_quest_map_interlink__student_missing_map_404(self):
         """Interlinking to an object that has no map yet, as a non-staff user, raises 404."""
         unmapped_quest = baker.make('quest_manager.Quest')
