@@ -271,6 +271,17 @@ class ScapeGenerateMap(NonPublicOnlyViewMixin, FormView):
         return super().dispatch(*args, **kwargs)
 
     def get_form_kwargs(self):
+        """The form's arguments, pre-filled from the URL when a map link led here.
+
+        With a content type and object id (a map transition whose map doesn't exist yet), the
+        object is the form's initial Initial Object; with a map id, that map is its initial
+        Parent Quest Map. Either raises a 404 if it names nothing, and so does a content type
+        that isn't one a map can start from.
+
+        Returns:
+            dict: the FormView's keyword arguments, plus ``autobreak`` and the pre-filled
+            ``initial`` values.
+        """
         kwargs = super().get_form_kwargs().copy()
         kwargs['autobreak'] = self.autobreak
 

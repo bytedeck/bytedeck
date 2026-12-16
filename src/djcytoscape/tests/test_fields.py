@@ -2,6 +2,10 @@ from django.contrib.contenttypes.models import ContentType
 
 from queryset_sequence import QuerySetSequence
 
+from django.contrib.auth import get_user_model
+from model_bakery import baker
+
+from djcytoscape.forms import GenerateQuestMapForm
 from djcytoscape.models import CytoScape
 from hackerspace_online.tests.utils import ByteDeckTenantTestCase
 
@@ -45,3 +49,28 @@ class CytoscapeGFKChoiceFieldTest(ByteDeckTenantTestCase):
         # initial_object is *already* in use, should be *excluded* from querysetsequence
         self.assertNotIn(initial_object, [
             o for qs in f.overridden_querysetsequence(querysetsequence).get_querysets() for o in qs])
+
+
+class GFKSelect2WidgetSelectedChoiceTest(ByteDeckTenantTestCase):
+    """What the Initial Object dropdown draws for its selected value."""
+
+    def test_filter_choices_to_render__draws_only_objects_the_field_offers(self):
+        """A selected value is drawn, with its label, only if it names an object among the field's
+        own choices. One naming another model, a content type that doesn't exist, or a value not
+        shaped like ``ctype-pk`` is left out rather than looked up or failing."""
+        quest = baker.make('quest_manager.Quest', name='A quest to start from')
+        user = get_user_model().objects.create_user('someone_else')
+        quest_ct = ContentType.objects.get_for_model(quest).id
+        user_ct = ContentType.objects.get_for_model(user).id
+        widget = GenerateQuestMapForm().fields['initial_content_object'].widget
+
+        widget.filter_choices_to_render([
+            f'{quest_ct}-{quest.id}',
+            f'{user_ct}-{user.id}',
+            '999999-1',
+            'not-a-choice',
+            f'{quest_ct}-abc',
+        ])
+
+        self.assertEqual(widget.choices, [(f'{quest_ct}-{quest.id}', 'A quest to start from')])
+

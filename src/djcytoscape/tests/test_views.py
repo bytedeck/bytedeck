@@ -518,6 +518,23 @@ class QuestMapAccessAndInterlinkTests(ByteDeckTenantTestCase):
 
         self.assertEqual(response.status_code, 404)
 
+    def test_ScapeGenerateMap__does_not_draw_a_submitted_object_a_map_cannot_start_from(self):
+        """A submission naming an object outside the models a map can start from is refused, and the
+        form shown again with the error doesn't draw that object in its dropdown: the widget only
+        draws a selected value that's among the objects the field offers, so an edited value can't
+        be used to read another model's names (other decks' too)."""
+        ct_user = ContentType.objects.get_for_model(User)
+        self.client.force_login(self.teacher)
+
+        response = self.client.post(
+            reverse('djcytoscape:generate_unseeded'),
+            data={'name': '', 'initial_content_object': f'{ct_user.id}-{self.student1.id}'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('initial_content_object', response.context['form'].errors)
+        self.assertNotContains(response, self.student1.username)
+
     def test_quest_map_interlink__student_missing_map_404(self):
         """Interlinking to an object that has no map yet, as a non-staff user, raises 404."""
         unmapped_quest = baker.make('quest_manager.Quest')

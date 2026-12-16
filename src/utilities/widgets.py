@@ -132,22 +132,39 @@ class GFKSelect2Mixin:
         return queryset.order_by('id')
 
     def filter_choices_to_render(self, selected_choices):
-        """Overwrite self.choices to exclude unselected values."""
+        """Overwrite self.choices with the selected values alone, each with its label.
+
+        A value is drawn only if it names an object the field offers: it is looked up in the
+        field's own querysets, not through its model's default manager. The selected value can
+        be whatever a submission sent, and a form shown again with an error draws it, so any
+        other lookup would put the name of any object (another model's, another deck's) on the
+        page. A value naming anything else, or not shaped like ``ctype-pk`` at all, is left out.
+
+        Args:
+            selected_choices (list[str]): the selected values, as ``ctype-pk`` strings.
+        """
         if len(selected_choices) == 1 and not selected_choices[0]:
             selected_choices = []
 
         ctype_models = {}
 
         for choice in selected_choices:
-            ctype_pk, model_pk = choice.split('-', 1)
-            ctype_pk = int(ctype_pk)
-            ctype_models.setdefault(ctype_pk, [])
-            ctype_models[ctype_pk].append(model_pk)
+            ctype_pk, _, model_pk = choice.partition('-')
+            if not ctype_pk.isdigit():
+                continue
+            ctype_models.setdefault(int(ctype_pk), []).append(model_pk)
+
+        allowed_querysets = {qs.model: qs for qs in self.get_queryset().get_querysets()}
 
         self.choices = []
-        ctype = ContentType.objects.get_for_id
         for ctype_pk, ids in ctype_models.items():
-            results = ctype(ctype_pk).model_class().objects.filter(pk__in=ids)
+            try:
+                queryset = allowed_querysets.get(ContentType.objects.get_for_id(ctype_pk).model_class())
+            except ContentType.DoesNotExist:
+                continue
+            if queryset is None:
+                continue
+            results = queryset.filter(pk__in=[pk for pk in ids if pk.isdigit()])
 
             self.choices += [
                 (f'{ctype_pk}-{r.pk}', self.label_from_instance(r))
