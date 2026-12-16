@@ -1,14 +1,13 @@
 import json
 import logging
 import re
-from functools import partial
 
 import random
 from badges.models import Badge
 from courses.models import Rank
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.urls import reverse
 from django.db import DatabaseError, IntegrityError, models, transaction
 from django.shortcuts import get_object_or_404
@@ -1092,14 +1091,14 @@ class CytoScape(models.Model):
         Each new map is made and saved in a transaction of its own (`generate_transition_map`),
         and only then makes its own transitions' maps. So a transaction holds no more than the
         one map it is making: two recalculations making maps for each other's transitions
-        never wait on each other's unsaved maps. A database error making one map is logged and
-        skips just that map, so it doesn't stop this map's recalculation, or a batch of them
-        (`regenerate_all_maps`), with this map already saved.
+        never wait on each other's unsaved maps. A map the database or the model's validation
+        refuses is logged and skips just that map, so it doesn't stop this map's recalculation,
+        or a batch of them (`regenerate_all_maps`), with this map already saved.
         """
         for selector_id, obj in getattr(self, 'transition_objects', {}).items():
             try:
                 new_map = self.generate_transition_map(selector_id, obj)
-            except DatabaseError:
+            except (DatabaseError, ValidationError):
                 logger.exception("Could not generate the map for the map transition %s on map %s", obj, self.pk)
                 continue
             if new_map is not None:
@@ -1117,7 +1116,8 @@ class CytoScape(models.Model):
         Once the new map is saved, a rebuild of it is queued, as saving a quest on it would. A
         quest saved while the new map was being drawn found no saved map drawing it to queue a
         rebuild of, so without this the map would keep the quest as it was until something
-        else rebuilt it.
+        else rebuilt it. The map is saved by then, so failing to queue the rebuild (the broker
+        down, say) is logged rather than stopping the generation (`on_commit`'s `robust`).
 
         Args:
             selector_id (str): the transition's node on this map (`CytoElement.selector_id`).
@@ -1129,6 +1129,7 @@ class CytoScape(models.Model):
         Raises:
             DatabaseError: if the database refuses the new map for a reason other than it
                 existing already.
+            ValidationError: if the new map fails the model's validation.
         """
         ct = ContentType.objects.get_for_model(obj)
         if CytoScape.objects.filter(initial_content_type=ct, initial_object_id=obj.pk).exists():
@@ -1141,28 +1142,26 @@ class CytoScape(models.Model):
                 if not held or not self.cytoelement_set.filter(selector_id=selector_id, is_transition=True).exists():
                     return None
                 new_map = CytoScape(name=str(obj), initial_content_object=obj, parent_scape=self)
+                # The one-map-per-object rule is checked above and held by the database, which
+                # also refuses a map made concurrently (the IntegrityError below).
+                new_map.full_clean(validate_unique=False)
                 new_map.save()
                 new_map.calculate_nodes()
         except IntegrityError:
             # Another map's recalculation made this one since the check above, and the
             # one-map-per-object rule (Meta.unique_together) refused a second: it exists.
             return None
-        transaction.on_commit(partial(CytoScape.queue_rebuild, new_map.pk))
+        transaction.on_commit(new_map.queue_rebuild, robust=True)
         return new_map
 
-    @staticmethod
-    def queue_rebuild(map_id):
-        """Queue a regeneration of a map, as saving a quest on it would, if maps update
-        themselves on this deck (`SiteConfig.map_auto_update`).
-
-        Args:
-            map_id (int): the map's id.
-        """
+    def queue_rebuild(self):
+        """Queue a regeneration of this map, as saving a quest on it would, if maps update
+        themselves on this deck (`SiteConfig.map_auto_update`)."""
         # Imported here: the tasks module imports this one.
         from djcytoscape.tasks import queue_regeneration
 
         if SiteConfig.get().map_auto_update:
-            queue_regeneration([map_id])
+            queue_regeneration([self.pk])
 
     def calculate_nodes(self,):
         """Draw this map: create its nodes and edges, starting from its initial object and

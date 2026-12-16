@@ -10,6 +10,7 @@ from django.db import IntegrityError, OperationalError, connection
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 
+from kombu.exceptions import OperationalError as KombuOperationalError
 from model_bakery import baker
 
 from djcytoscape.models import CytoElement, CytoScape, TempCampaign, TempCampaignNode, clean_JSON
@@ -1165,6 +1166,29 @@ class TransitionMapGenerationTest(ByteDeckTenantTestCase):
         badge_map = self._map_of(self.badge)
         simulate_regeneration_starting(badge_map.id)
         task.assert_called_once_with(args=[[badge_map.id]], countdown=MAP_REGENERATION_DELAY, queue='default')
+
+    def test_generate_transition_maps__a_transition_map_failing_validation_is_skipped(self):
+        """A new map is validated before it is saved, and one that fails is logged and skipped
+        like one the database refuses, leaving the map being recalculated as it is."""
+        with patch.object(CytoScape, 'full_clean', autospec=True, side_effect=ValidationError('invalid map')) as full_clean:
+            with self.assertLogs('djcytoscape.models', level='ERROR'):
+                scape = CytoScape.generate_map(self.start, 'Start map')
+
+        full_clean.assert_called_once()
+        self.assertIsNone(self._map_of(self.badge))
+        self.assertTrue(CytoScape.objects.filter(pk=scape.pk).exists())
+
+    def test_generate_transition_maps__a_rebuild_that_cannot_be_queued_does_not_stop_generation(self):
+        """The new map is saved before its rebuild is queued, so if the queue can't be reached
+        (the broker down, say) the failure is logged and generation carries on."""
+        with patch('djcytoscape.tasks.queue_regeneration', side_effect=KombuOperationalError('broker down')):
+            # Django logs a failed robust callback: on django.db.backends.base when it runs at
+            # commit, on django.test when captureOnCommitCallbacks runs it, as here
+            with self.assertLogs('django', level='ERROR'):
+                with self.captureOnCommitCallbacks(execute=True):
+                    CytoScape.generate_map(self.start, 'Start map')
+
+        self.assertIsNotNone(self._map_of(self.badge))
 
     @patch('djcytoscape.tasks.regenerate_map.apply_async')
     def test_generate_transition_maps__no_rebuild_while_maps_do_not_update_themselves(self, task):
