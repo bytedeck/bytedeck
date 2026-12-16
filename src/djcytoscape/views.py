@@ -275,7 +275,10 @@ class ScapeGenerateMap(NonPublicOnlyViewMixin, FormView):
         kwargs['autobreak'] = self.autobreak
 
         if self.ct_id and self.obj_id:
-            ct = get_object_or_404(ContentType, pk=self.ct_id)
+            # Only a model a map can start from. The ids come from the URL and the form shows
+            # the object it's given in its Initial Object dropdown, so looking up any other
+            # content type would let an edited link show any object's name, other decks' too.
+            ct = get_object_or_404(ContentType.objects.filter(CytoScape.ALLOWED_INITIAL_CONTENT_TYPES), pk=self.ct_id)
             obj = get_object_or_404(ct.model_class(), pk=self.obj_id)
             kwargs['initial']['initial_content_object'] = obj
 

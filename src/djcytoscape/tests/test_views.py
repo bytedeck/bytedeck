@@ -504,6 +504,20 @@ class QuestMapAccessAndInterlinkTests(ByteDeckTenantTestCase):
         self.assertEqual(form.initial['parent_scape'], self.map)
         self.assertContains(response, f'<option value="{self.quest_ct.id}-{unmapped_quest.id}" selected>Next quest</option>', html=True)
 
+    def test_quest_map_interlink__object_a_map_cannot_start_from_404(self):
+        """The link's content type and id come from the URL, and the form draws the object it's
+        pre-filled with, so a model a map can't start from is refused rather than looked up and
+        shown: a user's name, here, but it could be any model, other decks' included."""
+        ct_user = ContentType.objects.get_for_model(User)
+        self.client.force_login(self.teacher)
+
+        response = self.client.get(reverse(
+            'djcytoscape:quest_map_interlink',
+            args=[ct_user.id, self.student1.id, self.map.id],
+        ))
+
+        self.assertEqual(response.status_code, 404)
+
     def test_quest_map_interlink__student_missing_map_404(self):
         """Interlinking to an object that has no map yet, as a non-staff user, raises 404."""
         unmapped_quest = baker.make('quest_manager.Quest')
