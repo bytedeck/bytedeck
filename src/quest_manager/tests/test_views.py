@@ -3668,7 +3668,7 @@ class QuestPrereqsUpdate(ByteDeckTenantTestCase):
             "or_prereq_count": '1',
             "id": f'{self.existing_prereq.pk}',
         }], QuestPrereqsUpdate.form_prefix)
-        with patch('djcytoscape.signals.regenerate_map.apply_async') as task:
+        with patch('djcytoscape.tasks.regenerate_map.apply_async') as task:
             response = self.client.post(
                 reverse('quests:quest_prereqs_update', kwargs={'pk': self.parent_quest.pk}), data=data,
             )

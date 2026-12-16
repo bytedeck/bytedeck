@@ -552,7 +552,7 @@ class UpdateMapMessageMixinTests(ByteDeckTenantTestCase):
         scape = CytoScape.generate_map(origin, "Origin Map")
         self.assertTrue(CytoScape.objects.get_related_maps(doomed).exists())
 
-        with patch('djcytoscape.signals.regenerate_map.apply_async'):
+        with patch('djcytoscape.tasks.regenerate_map.apply_async'):
             response = self.client.post(reverse('quests:quest_delete', args=[doomed.id]), follow=True)
 
         self.assertFalse(Quest.objects.filter(id=doomed.id).exists())

@@ -42,6 +42,27 @@ def pending_regeneration_key(map_id):
     return f'djcytoscape.pending_regeneration.{map_id}'
 
 
+def queue_regeneration(map_ids):
+    """Queue a regeneration of each of these maps that has none waiting to run yet.
+
+    Each map is claimed (`pending_regeneration_key`) as it is queued, and one already
+    claimed is left to the regeneration that claimed it. `cache.add` writes only where the
+    key is absent, so of several callers arriving together exactly one claims a given map.
+
+    Args:
+        map_ids (Iterable[int]): ids of the Cytoscape maps to regenerate.
+    """
+    claimed = [
+        map_id for map_id in map_ids
+        if cache.add(pending_regeneration_key(map_id), True, MAP_REGENERATION_PENDING_TIMEOUT)
+    ]
+    if not claimed:
+        return
+
+    # run task in background, once the rest of this run of saves has had time to land
+    regenerate_map.apply_async(args=[claimed], countdown=MAP_REGENERATION_DELAY, queue='default')
+
+
 @app.task(name='djcytoscape.tasks.regenerate_all_maps')
 def regenerate_all_maps(requesting_user_id):
     requesting_user = User.objects.get(id=requesting_user_id)
