@@ -1004,8 +1004,60 @@ class CampaignNodeEmissionTest(ByteDeckTenantTestCase):
             self.assertNotIn('campaignOrder', node['data'])
 
 
+class CampaignXPOnMapTest(ByteDeckTenantTestCase):
+    """A campaign's box on a map shows the XP of the quests drawn in it, not the campaign's total."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """A start quest and a campaign with two quests on its map (the second needing both the
+        start and the first, so the map reaches it twice), and a third quest in the campaign that
+        needs a quest the map doesn't lead to, so it isn't drawn."""
+        cls.start = baker.make(Quest, name='Start', xp=1)
+        cls.campaign = baker.make(Category, title='Introductions')
+        cls.first = baker.make(Quest, name='First', xp=3, campaign=cls.campaign)
+        cls.second = baker.make(Quest, name='Second', xp=4, campaign=cls.campaign)
+        Prereq.add_simple_prereq(cls.first, cls.start)
+        Prereq.add_simple_prereq(cls.second, cls.start)
+        Prereq.add_simple_prereq(cls.second, cls.first)
+        cls.elsewhere = baker.make(Quest, name='Somewhere else', xp=1)
+        cls.off_map = baker.make(Quest, name='Not on this map', xp=10, campaign=cls.campaign)
+        Prereq.add_simple_prereq(cls.off_map, cls.elsewhere)
+
+    def test_generate_map__campaign_box_shows_the_xp_of_its_quests_on_the_map(self):
+        """The box holds First and Second, so it shows 7 XP (Second counted once, although the map
+        reaches it from both Start and First), where the campaign as a whole has 17."""
+        self.assertEqual(self.campaign.xp_sum(), 17)
+
+        scape = CytoScape.generate_map(self.start, 'Start map')
+
+        box = scape.cytoelement_set.get(classes='campaign')
+        self.assertEqual(box.label, 'Introductions (7 XP)')
+        self.assertIn('Introductions (7 XP)', scape.elements_json)
+        self.assertEqual(
+            set(scape.cytoelement_set.filter(data_parent=box).values_list('selector_id', flat=True)),
+            {CytoElement.generate_selector_id(self.first), CytoElement.generate_selector_id(self.second)},
+        )
+
+    def test_regenerate__campaign_box_follows_a_quest_xp_change(self):
+        """Recalculating the map recounts the box from its quests as they are now."""
+        scape = CytoScape.generate_map(self.start, 'Start map')
+        Quest.objects.filter(pk=self.first.pk).update(xp=5)
+
+        scape.regenerate()
+
+        self.assertEqual(scape.cytoelement_set.get(classes='campaign').label, 'Introductions (9 XP)')
+
+
 class GenerateLabelTest(ByteDeckTenantTestCase):
     """The text a map node carries for the object it stands for."""
+
+    def test_generate_label__campaign_with_the_xp_to_show(self):
+        """A campaign's label shows the XP it's given, in place of the campaign's total."""
+        campaign = baker.make(Category, title='Introductions')
+        baker.make(Quest, xp=25, campaign=campaign)
+
+        self.assertEqual(CytoScape.generate_label(campaign), 'Introductions (25 XP)')
+        self.assertEqual(CytoScape.generate_label(campaign, xp=18), 'Introductions (18 XP)')
 
     def test_generate_label__keeps_quotes_as_they_are(self):
         """A quote in a name reaches the label as the name has it.
