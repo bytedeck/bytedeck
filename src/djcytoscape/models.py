@@ -276,6 +276,14 @@ class TempCampaign:
     """
 
     def __init__(self, parent_node_id, campaign=None):
+        """Start tracking a campaign drawn on the map being built.
+
+        Args:
+            parent_node_id (int): the campaign's compound node, the box its quests are drawn in.
+            campaign (Category): the campaign itself, which `CytoScape.label_campaigns_with_their_xp_here`
+                labels the box with. Only that labelling needs it: the edge cleanup works from
+                node ids alone, so code using a TempCampaign just for edges can leave it out.
+        """
         self.node_id = parent_node_id  # Campaigns are parent/compound nodes
         self.campaign = campaign  # the Category the compound node draws
         self.campaign_reliant_node_ids = []
