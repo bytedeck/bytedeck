@@ -275,10 +275,12 @@ class TempCampaign:
     properly generate edges to give the desired layout.
     """
 
-    def __init__(self, parent_node_id):
+    def __init__(self, parent_node_id, campaign=None):
         self.node_id = parent_node_id  # Campaigns are parent/compound nodes
+        self.campaign = campaign  # the Category the compound node draws
         self.campaign_reliant_node_ids = []
         self.nodes = []  # a list of TempCampaignNodes (representing quests) in the Campaign
+        self.xp_by_node_id = {}  # each quest node's xp, so a quest the map reaches twice counts once
 
     def __str__(self):
         tmp_str = "Parent: " + str(self.node_id)
@@ -289,7 +291,15 @@ class TempCampaign:
             tmp_str += " No children"
         return tmp_str
 
-    def add_node(self, node_id, prereq_node_id):
+    def add_node(self, node_id, prereq_node_id, xp=0):
+        """Add a quest's node to this campaign, or record another prerequisite of one already in it.
+
+        Args:
+            node_id (int): the quest's node.
+            prereq_node_id (int): the node of the prerequisite the map reached the quest from.
+            xp (int): the quest's xp, counted once however many times the quest is reached.
+        """
+        self.xp_by_node_id[node_id] = xp
         # if node already exists, add to existing node data
         existing_node = self.get_node(node_id)
         if existing_node:
@@ -307,6 +317,10 @@ class TempCampaign:
         """
         node = self.get_node(node_id)
         node.reliant_node_ids.append(reliant_node_id)
+
+    def xp(self):
+        """The XP of the quests drawn in this campaign on the map."""
+        return sum(self.xp_by_node_id.values())
 
     def add_campaign_reliant(self, reliant_node_id):
         """ Add nodes that are directly reliant on the Campaign, i.e. this campaign is a prereq"""
@@ -616,7 +630,7 @@ class CytoScape(models.Model):
         self.save()
 
     @staticmethod
-    def generate_label(obj):
+    def generate_label(obj, xp=None):
         """Build the node label shown on the map for a mappable object.
 
         Supports the object types that can appear on a quest map: a Quest, a Badge, or a
@@ -627,6 +641,8 @@ class CytoScape(models.Model):
         student-enterable xp) or, for a Category, its total xp sum.
 
         :param obj: the Quest/Badge/Rank/Category the node represents.
+        :param xp: for a Category, the XP to show in place of its total (a map shows the XP of
+            the campaign's quests it draws, see ``label_campaigns_with_their_xp_here``).
         :return: the display label string for the node.
         """
         # set max label length in characters
@@ -658,7 +674,7 @@ class CytoScape(models.Model):
         # ``xp`` attribute, handled above) or a Category, so this elif always matches when
         # reached; the implicit "neither" fall-through never happens in practice.
         elif type(obj) is Category:  # pragma: no branch
-            post = f" ({str(obj.xp_sum())} XP)"
+            post = f" ({obj.xp_sum() if xp is None else xp} XP)"
 
         # if hasattr(obj, 'max_repeats'): # stop trying to be fancy!
         #     if obj.max_repeats != 0:
@@ -784,13 +800,26 @@ class CytoScape(models.Model):
             temp_campaign = self.get_temp_campaign(campaign_node.id)  # not a Django model, so custom method
             campaign_created = temp_campaign is None
             if campaign_created:
-                temp_campaign = TempCampaign(campaign_node.id)
+                temp_campaign = TempCampaign(campaign_node.id, campaign)
                 self.campaign_list.append(temp_campaign)
 
             # TODO: Nodes might be present multiple times through different source nodes?  check and combine
-            temp_campaign.add_node(target_node.id, source_node.id)
+            temp_campaign.add_node(target_node.id, source_node.id, obj.xp)
 
         return campaign, campaign_node, campaign_created
+
+    def label_campaigns_with_their_xp_here(self):
+        """Label each campaign's box with the XP of the quests drawn in it on this map.
+
+        A map often draws only some of a campaign's quests: the rest are on another map, or need
+        something this map doesn't lead to. The campaign's own total (`Category.xp_sum`) would
+        then claim more XP than the box holds. Run once the map is drawn, when each campaign's
+        quests are all known (`add_to_campaign` lists them).
+        """
+        for temp_campaign in self.campaign_list:
+            CytoElement.objects.filter(pk=temp_campaign.node_id).update(
+                label=CytoScape.generate_label(temp_campaign.campaign, xp=temp_campaign.xp()),
+            )
 
     def fix_nonsequential_campaign_edges(self):
         """
@@ -1027,6 +1056,7 @@ class CytoScape(models.Model):
 
         # Add those funky edges for proper display of compound (parent) nodes in cyto dagre layout
         self.fix_nonsequential_campaign_edges()
+        self.label_campaigns_with_their_xp_here()
         self.last_regeneration = timezone.now()
         self.update_cache()
         self.save()
