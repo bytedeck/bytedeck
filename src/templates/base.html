@@ -34,6 +34,9 @@
     <!-- Warn before leaving a form with unsaved changes (issue #192); opt in via `data-warn-unsaved` on a <form>. -->
     <script src="{% static 'js/warn-unsaved-changes.js' %}"></script>
 
+    <!-- Clicking a searchable (Select2) dropdown's label opens the dropdown, not the hidden <select> it draws over (#3030). -->
+    <script src="{% static 'js/select2-label.js' %}"></script>
+
 
     <!-- ** head block ** -->
     {% block head %}{% endblock %}
