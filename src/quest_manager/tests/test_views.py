@@ -3037,6 +3037,20 @@ class QuestCRUDViewsTest(ByteDeckTenantTestCase):
         self.assertNotContains(response, 'id="submission-questions"')
         self.assertNotContains(response, "Name a colour")
 
+    def test_quest_form__no_create_and_add_questions_for_staff_who_are_also_tas(self):
+        """Staff who are also TAs get the TA form, which has no Submission Questions section for
+        Create and Add Questions to open, so it isn't offered; plain Create still is (#2971)."""
+        staff_ta = self._make_TA('staff_ta_question_section')
+        staff_ta.is_staff = True
+        staff_ta.save()
+        self.client.force_login(staff_ta)
+
+        response = self.client.get(reverse('quests:quest_create'))
+
+        self.assertIsInstance(response.context['form'], TAQuestForm)
+        self.assertNotContains(response, 'add_questions')
+        self.assertContains(response, 'value="Create"')
+
     def test_quest_create__create_and_add_questions_returns_to_the_form_at_its_questions(self):
         """Create and Add Questions saves the quest and opens its edit form at Submission Questions (#2971)."""
         self.client.force_login(self.test_teacher)

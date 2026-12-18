@@ -204,13 +204,16 @@ class QuestForm(QuestCompetenciesFormMixin, forms.ModelForm):
         # Link to the questions' own page from the form where the rest of the quest is configured
         # (#2347); the detail page's "Submission Questions" panel is the other way in. A new quest
         # has no questions page yet, so its button saves it and opens the form's Submission
-        # Questions section (QuestCreate.get_success_url, #2971). Staff-only, because every view
-        # in the questions app requires staff and TAQuestForm inherits this layout, so an
-        # unguarded button would 403 for a TA.
+        # Questions section (QuestCreate.get_success_url, #2971), offered only by a form that has
+        # that section (staff who are also TAs get TAQuestForm, which doesn't). Staff-only,
+        # because every view in the questions app requires staff and TAQuestForm inherits this
+        # layout, so an unguarded button would 403 for a TA.
+        add_questions_btn = '<button type="submit" name="add_questions" class="btn btn-default">Create and Add Questions</button>' \
+            if self.questions_section else ''
         questions_btn = '{% if request.user.is_staff %}' \
             '{% if object.id %}<a role="button" class="btn btn-default" href="{% url \'questions:list\' object.id %}">' \
             'Manage Questions</a>' \
-            '{% else %}<button type="submit" name="add_questions" class="btn btn-default">Create and Add Questions</button>' \
+            '{% else %}' + add_questions_btn + \
             '{% endif %}' \
             '{% endif %}'
 

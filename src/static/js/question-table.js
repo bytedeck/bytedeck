@@ -49,30 +49,46 @@ $(function () {
          * url: the move's URL. data: the post's body. focusSelector: finds, in the new table, the
          * button that was clicked.
          */
+        /* Handle a move that got no table back: nothing was redrawn, so the page still shows the
+         * old order. Reload to find out what the server actually did.
+         *
+         * The reload can be cancelled (the quest form asks first when it holds unsaved changes),
+         * leaving the page open. So hand the queue on able to run: the next move's answer redraws
+         * the table from the saved order. The failed move isn't posted again, since the server
+         * may already have made it.
+         */
+        function moveFailed() {
+            setPending(-1);
+            window.location.reload();
+            return $.when();
+        }
+
         function move(url, data, focusSelector) {
             setPending(+1);
             queue = queue.then(function () {
                 return $.ajax({type: 'POST', url: url, data: data}).then(function (response) {
+                    // An answer without the table isn't the move's: a session that has expired
+                    // answers with the login page, which arrives as a successful page of HTML.
+                    if (typeof response.question_table_html !== 'string') {
+                        return moveFailed();
+                    }
                     setPending(-1);
+                    // Whether the teacher is still on the table, rather than having gone on to
+                    // another field while the move was answered. Read before the rows (and the
+                    // button holding focus) are replaced.
+                    var focusInTable = $.contains($table[0], document.activeElement);
                     $table.html(response.question_table_html);
                     // The site-wide initializer ran on the rows this just replaced, so the new
                     // ones need theirs: an uninitialized bootstrap tooltip or popover does nothing.
                     $table.find('[data-toggle="tooltip"]').tooltip();
                     $table.find('[data-toggle="popover"]').popover();
                     // Put focus back on the same button of the same question, so a teacher moving
-                    // a question several places keeps clicking (or pressing enter on) one button.
-                    $table.find(focusSelector).focus();
-                }, function () {
-                    setPending(-1);
-                    // Nothing was redrawn, so the page still shows the old order: reload to find
-                    // out what the server actually did.
-                    window.location.reload();
-                    // The reload can be cancelled (the quest form asks first when it holds unsaved
-                    // changes), leaving the page open. So hand the queue on able to run: the next
-                    // move's answer redraws the table from the saved order. The failed move isn't
-                    // posted again, since the server may already have made it.
-                    return $.when();
-                });
+                    // a question several places keeps clicking (or pressing enter on) one button;
+                    // but not if they've gone on to another field, such as the quest's name.
+                    if (focusInTable) {
+                        $table.find(focusSelector).focus();
+                    }
+                }, moveFailed);
             });
         }
 
