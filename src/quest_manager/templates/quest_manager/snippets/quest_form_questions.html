@@ -18,7 +18,7 @@
          title="Create {{ verbose_name }} Question"><i class="fa fa-plus-circle"></i> {{ verbose_name }}</a>
     {% endfor %}
   </div>
-  <div data-question-table>
+  <div data-question-table data-table-url="{% url 'questions:table' object.id %}?in_quest_form=1">
     {% include 'questions/snippets/question_table.html' with quest=object questions=object.question_set.all can_reorder_questions=True in_quest_form=True %}
   </div>
 {% else %}

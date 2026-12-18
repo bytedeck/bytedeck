@@ -171,6 +171,69 @@ class QuestionDeleteView(NonPublicOnlyViewMixin, StaffMemberRequiredMixin, Quest
         return self.get_next_url() or reverse('questions:list', kwargs={'quest_id': self.kwargs['quest_id']})
 
 
+def render_question_table(request, quest, in_quest_form=False):
+    """Render the quest's questions as the page that asked shows them.
+
+    The server re-renders the snippet the page was built from, so the order and which
+    arrows are disabled at the ends of the list stay decided in one place. Working that
+    out in JavaScript instead would be a second copy of the same rule, free to drift.
+
+    Args:
+        request (HttpRequest): the current request, so the template renders with the same
+            context processors the page uses.
+        quest (Quest): the quest whose questions to render.
+        in_quest_form (bool): draw the table as the quest form's Submission Questions
+            section does (#2971), rather than as the question list does.
+
+    Returns:
+        str: the rendered table.
+    """
+    return render_to_string(
+        'questions/snippets/question_table.html',
+        {
+            'quest': quest,
+            'questions': Question.objects.filter(quest_id=quest.id),
+            # This table replaces one on a page that binds the move handler, so it needs
+            # the arrows the snippet otherwise withholds. Without this a reorder would
+            # work once and then hand back a table with nothing left to click (#2568).
+            'can_reorder_questions': True,
+            'in_quest_form': in_quest_form,
+        },
+        request=request,
+    )
+
+
+class QuestionTableView(NonPublicOnlyViewMixin, StaffMemberRequiredMixin, View):
+    """Staff-only GET of a quest's question table as saved, as JSON, for the reorder script.
+
+    The script redraws the table from each move's answer. When a move gets no answer, the move
+    may have been made anyway, and the page goes on showing the order from before it; the next
+    move would then swap its question with the saved neighbour rather than the one on screen. So
+    before posting another move the script redraws the table from here (#2971).
+    """
+
+    http_method_names = ['get']
+
+    def get(self, request, *args, **kwargs):
+        """Render the quest's questions in their saved order.
+
+        Args:
+            request (HttpRequest): the request. An ``in_quest_form`` value of ``1`` asks for the
+                table as the quest form draws it.
+            *args: unused, passed through from the URL resolver.
+            **kwargs: URL keywords; ``quest_id`` names the quest.
+
+        Returns:
+            JsonResponse: the rendered table under ``question_table_html``.
+
+        Raises:
+            Http404: if the quest doesn't exist.
+        """
+        quest = get_object_or_404(Quest, pk=self.kwargs['quest_id'])
+        in_quest_form = request.GET.get('in_quest_form') == '1'
+        return JsonResponse({'question_table_html': render_question_table(request, quest, in_quest_form)})
+
+
 class QuestionMoveView(
     NonPublicOnlyViewMixin, StaffMemberRequiredMixin, QuestionQuestScopedMixin, View,
 ):
@@ -229,41 +292,9 @@ class QuestionMoveView(
 
         if request.headers.get('x-requested-with') == 'XMLHttpRequest':
             in_quest_form = request.POST.get('in_quest_form') == '1'
-            return JsonResponse({'question_table_html': self._render_table(request, question.quest, in_quest_form)})
+            return JsonResponse({'question_table_html': render_question_table(request, question.quest, in_quest_form)})
 
         return redirect('questions:list', quest_id=question.quest_id)
-
-    @staticmethod
-    def _render_table(request, quest, in_quest_form=False):
-        """Render the quest's questions as the page that asked shows them.
-
-        The server re-renders the snippet the page was built from, so the order and which
-        arrows are disabled at the ends of the list stay decided in one place. Working that
-        out in JavaScript instead would be a second copy of the same rule, free to drift.
-
-        Args:
-            request (HttpRequest): the current request, so the template renders with the same
-                context processors the page uses.
-            quest (Quest): the quest whose questions to render.
-            in_quest_form (bool): draw the table as the quest form's Submission Questions
-                section does (#2971), rather than as the question list does.
-
-        Returns:
-            str: the rendered table.
-        """
-        return render_to_string(
-            'questions/snippets/question_table.html',
-            {
-                'quest': quest,
-                'questions': Question.objects.filter(quest_id=quest.id),
-                # This table replaces one on a page that binds the move handler, so it needs
-                # the arrows the snippet otherwise withholds. Without this a reorder would
-                # work once and then hand back a table with nothing left to click (#2568).
-                'can_reorder_questions': True,
-                'in_quest_form': in_quest_form,
-            },
-            request=request,
-        )
 
     @staticmethod
     def _swap_ordinals(question, neighbour):

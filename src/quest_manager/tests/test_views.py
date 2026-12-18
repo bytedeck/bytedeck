@@ -2978,6 +2978,16 @@ class QuestCRUDViewsTest(ByteDeckTenantTestCase):
         self.assertIn(question.get_absolute_url() + back_here, content)
         self.assertIn(reverse('questions:delete', args=[quest.pk, question.pk]) + back_here, content)
 
+    def test_quest_form__submission_questions_section_names_the_table_url(self):
+        """The section's table carries the URL the reorder script redraws it from after a move
+        whose answer was lost, asking for the table as the quest form draws it (#2971)."""
+        self.client.force_login(self.test_teacher)
+        quest = Quest.objects.create(**self.minimal_valid_form_data)
+
+        content = self.client.get(reverse('quests:quest_update', args=[quest.pk])).content.decode()
+
+        self.assertIn(f'data-table-url="{reverse("questions:table", args=[quest.pk])}?in_quest_form=1"', content)
+
     def test_quest_form__submission_questions_section_nests_no_forms(self):
         """The section's move arrows are buttons, not forms, because the section is inside the quest's form (#2971).
 

@@ -560,6 +560,85 @@ class QuestionTableMoveArrowsTest(ByteDeckTenantTestCase):
         self.assertNotContains(response, "question-move-form")
 
 
+class QuestionTableViewTest(ByteDeckTenantTestCase):
+    """Tests for QuestionTableView: the quest's question table as saved, for the reorder script to
+    redraw from after a move whose answer was lost (#2971)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """A teacher, a student, and a quest with three questions saved in the order Q2, Q1, Q3."""
+        cls.test_teacher = User.objects.create_user("test_teacher", password="password", is_staff=True)
+        cls.test_student = User.objects.create_user("test_student", password="password")
+
+        cls.quest = baker.make(Quest)
+        cls.q1 = baker.make(Question, quest=cls.quest, ordinal=2, instructions="Q1")
+        cls.q2 = baker.make(Question, quest=cls.quest, ordinal=1, instructions="Q2")
+        cls.q3 = baker.make(Question, quest=cls.quest, ordinal=3, instructions="Q3")
+
+    def _table(self, quest_id=None, **params):
+        """GET the table of the quest with quest_id (by default this one) with query params.
+
+        Returns:
+            HttpResponse: the response.
+        """
+        return self.client.get(reverse("questions:table", kwargs={"quest_id": quest_id or self.quest.id}), params)
+
+    def test_table__anonymous_redirected_to_login(self):
+        """Anonymous users are redirected to login."""
+        self.assertRedirectsLogin("questions:table", kwargs={"quest_id": self.quest.id})
+
+    def test_table__student_denied(self):
+        """A student gets a 403: the table shows the questions' solutions, and is staff-only."""
+        self.client.force_login(self.test_student)
+
+        self.assertEqual(self._table().status_code, 403)
+
+    def test_table__the_list_table_in_the_saved_order(self):
+        """The table comes back as JSON under `question_table_html`, in the saved order, with the
+        question list's move forms."""
+        self.client.force_login(self.test_teacher)
+
+        html = self._table().json()["question_table_html"]
+
+        self.assertLess(html.index("Q2"), html.index("Q1"))
+        self.assertLess(html.index("Q1"), html.index("Q3"))
+        self.assertIn("question-move-form", html)
+        self.assertNotIn("data-move-url", html)
+
+    def test_table__the_quest_form_table_when_asked(self):
+        """With `in_quest_form=1` the table is drawn as the quest form's Submission Questions
+        section draws it: move buttons rather than forms, and links that return to the form."""
+        self.client.force_login(self.test_teacher)
+
+        html = self._table(in_quest_form="1").json()["question_table_html"]
+
+        self.assertIn("data-move-url", html)
+        self.assertNotIn("question-move-form", html)
+        self.assertIn("%23submission-questions", html)
+
+    def test_table__unknown_quest_404(self):
+        """A quest that doesn't exist is a 404."""
+        self.client.force_login(self.test_teacher)
+
+        self.assertEqual(self._table(quest_id=self.quest.id + 1000).status_code, 404)
+
+    def test_table__read_only(self):
+        """Only GET is allowed: the view reads the table and changes nothing."""
+        self.client.force_login(self.test_teacher)
+
+        response = self.client.post(reverse("questions:table", kwargs={"quest_id": self.quest.id}))
+
+        self.assertEqual(response.status_code, 405)
+
+    def test_question_list__names_the_table_url_for_the_script(self):
+        """The question list's table carries the URL the reorder script redraws it from."""
+        self.client.force_login(self.test_teacher)
+
+        response = self.client.get(reverse("questions:list", kwargs={"quest_id": self.quest.id}))
+
+        self.assertContains(response, f'data-table-url="{reverse("questions:table", kwargs={"quest_id": self.quest.id})}"')
+
+
 class QuestionMoveViewTest(ByteDeckTenantTestCase):
     """Tests for QuestionMoveView: staff-only up/down reordering of a quest's questions."""
 

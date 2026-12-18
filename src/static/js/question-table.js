@@ -15,6 +15,8 @@
 $(function () {
     $('[data-question-table]').each(function () {
         var $table = $(this);
+        // Where to fetch the table as saved, to redraw from after a move whose answer was lost.
+        var tableUrl = $table.attr('data-table-url');
         // The quest form the table sits in; none on the question list, whose arrows are forms.
         var $form = $table.closest('form');
         // The moves still to be answered, one after another. Each is posted only once the one
@@ -43,26 +45,47 @@ $(function () {
             }
         }
 
+        /* Swap a table drawn by the server in for this one.
+         *
+         * html: the table's HTML, from a move's answer or the table URL.
+         */
+        function redraw(html) {
+            $table.html(html);
+            // The site-wide initializer ran on the rows this just replaced, so the new ones need
+            // theirs: an uninitialized bootstrap tooltip or popover does nothing.
+            $table.find('[data-toggle="tooltip"]').tooltip();
+            $table.find('[data-toggle="popover"]').popover();
+        }
+
+        /* Handle a move that got no table back: nothing was redrawn, so the page still shows the
+         * old order. Reload to find out what the server actually did.
+         *
+         * The reload can be cancelled (the quest form asks first when it holds unsaved changes),
+         * leaving the page open. The failed move may have been made all the same, and the next
+         * one swaps its question with the saved neighbour, which has to be the one the teacher
+         * sees. So the queue moves on only once the table is redrawn as saved, from tableUrl.
+         * The failed move isn't posted again, since the server may already have made it. If the
+         * table can't be fetched either, the queue moves on as it is, and the next move's answer
+         * redraws it.
+         */
+        function moveFailed() {
+            setPending(-1);
+            window.location.reload();
+            return $.get(tableUrl).then(function (response) {
+                if (typeof response.question_table_html === 'string') {
+                    redraw(response.question_table_html);
+                }
+            }, function () {
+                return $.when();
+            });
+        }
+
         /* Queue one move, to be posted once those before it are answered, and swap the server's
          * table in for this one.
          *
          * url: the move's URL. data: the post's body. focusSelector: finds, in the new table, the
          * button that was clicked.
          */
-        /* Handle a move that got no table back: nothing was redrawn, so the page still shows the
-         * old order. Reload to find out what the server actually did.
-         *
-         * The reload can be cancelled (the quest form asks first when it holds unsaved changes),
-         * leaving the page open. So hand the queue on able to run: the next move's answer redraws
-         * the table from the saved order. The failed move isn't posted again, since the server
-         * may already have made it.
-         */
-        function moveFailed() {
-            setPending(-1);
-            window.location.reload();
-            return $.when();
-        }
-
         function move(url, data, focusSelector) {
             setPending(+1);
             queue = queue.then(function () {
@@ -77,11 +100,7 @@ $(function () {
                     // another field while the move was answered. Read before the rows (and the
                     // button holding focus) are replaced.
                     var focusInTable = $.contains($table[0], document.activeElement);
-                    $table.html(response.question_table_html);
-                    // The site-wide initializer ran on the rows this just replaced, so the new
-                    // ones need theirs: an uninitialized bootstrap tooltip or popover does nothing.
-                    $table.find('[data-toggle="tooltip"]').tooltip();
-                    $table.find('[data-toggle="popover"]').popover();
+                    redraw(response.question_table_html);
                     // Put focus back on the same button of the same question, so a teacher moving
                     // a question several places keeps clicking (or pressing enter on) one button;
                     // but not if they've gone on to another field, such as the quest's name.
