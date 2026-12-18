@@ -616,6 +616,17 @@ class QuestionTableViewTest(ByteDeckTenantTestCase):
         self.assertNotIn("question-move-form", html)
         self.assertIn("%23submission-questions", html)
 
+    def test_table__archived_quest(self):
+        """An archived quest's table still comes back: a quest archived while its form is open
+        mustn't leave the reorder script without a table to redraw from."""
+        self.client.force_login(self.test_teacher)
+        Quest.objects.filter(pk=self.quest.pk).update(archived=True)
+
+        response = self._table()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Q1", response.json()["question_table_html"])
+
     def test_table__unknown_quest_404(self):
         """A quest that doesn't exist is a 404."""
         self.client.force_login(self.test_teacher)

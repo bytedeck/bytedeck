@@ -3072,6 +3072,19 @@ class QuestCRUDViewsTest(ByteDeckTenantTestCase):
         self.assertRedirects(
             response, reverse('quests:quest_update', args=[quest.pk]) + '#submission-questions', fetch_redirect_response=False)
 
+    def test_quest_create__create_and_add_questions_for_an_archived_quest_goes_to_the_quest(self):
+        """A quest saved as archived has no edit form to come back to (the form looks quests up
+        among those not archived), so Create and Add Questions lands on the quest's page, as plain
+        Create does, and the page opens (#2971)."""
+        self.client.force_login(self.test_teacher)
+
+        response = self.client.post(
+            reverse('quests:quest_create'), data={**self.minimal_valid_form_data, 'archived': True, 'add_questions': ''})
+
+        quest = Quest.objects.all_including_archived().get(name="Test Quest")
+        self.assertTrue(quest.archived)
+        self.assertRedirects(response, quest.get_absolute_url())
+
     def test_quest_create__plain_create_goes_to_the_new_quest(self):
         """The ordinary Create button still lands on the new quest's page."""
         self.client.force_login(self.test_teacher)

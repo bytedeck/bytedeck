@@ -229,7 +229,8 @@ class QuestionTableView(NonPublicOnlyViewMixin, StaffMemberRequiredMixin, View):
         Raises:
             Http404: if the quest doesn't exist.
         """
-        quest = get_object_or_404(Quest, pk=self.kwargs['quest_id'])
+        # archived quests too: one archived while its form is open still needs its table
+        quest = get_object_or_404(Quest.objects.all_including_archived(), pk=self.kwargs['quest_id'])
         in_quest_form = request.GET.get('in_quest_form') == '1'
         return JsonResponse({'question_table_html': render_question_table(request, quest, in_quest_form)})
 

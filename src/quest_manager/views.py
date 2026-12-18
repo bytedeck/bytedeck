@@ -458,11 +458,13 @@ class QuestCreate(NonPublicOnlyViewMixin, UserPassesTestMixin, QuestFormViewMixi
 
         A question needs a saved quest to belong to, so the create form's Create and Add Questions
         button (`add_questions`) saves the quest and comes back to it ready for questions (#2971).
+        A quest saved as archived goes to its page instead, as plain Create does: the edit form
+        looks quests up among those not archived, so it has no form to come back to.
 
         Returns:
             str: the URL to go to once the quest is created.
         """
-        if "add_questions" in self.request.POST:
+        if "add_questions" in self.request.POST and not self.object.archived:
             return reverse("quests:quest_update", args=[self.object.id]) + "#submission-questions"
         return super().get_success_url()
 
