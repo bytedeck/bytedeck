@@ -407,10 +407,16 @@ class QuestFormViewMixin:
             self.object.add_simple_prereqs([quest_prereq, badge_prereq])
 
     def get_form_class(self):
-        if self.request.user.profile.is_TA:
+        """The staff form for staff who aren't TAs, and the TA form for everyone else.
+
+        Besides staff and TAs, the form is open to a quest's editor while it's a draft
+        (`Quest.is_editable`), which includes a student who was a TA when they were made its
+        editor. Only staff get the staff form, with the settings a TA can't change and the
+        Submission Questions section (whose solutions and marker notes are staff-only).
+        """
+        if self.request.user.profile.is_TA or not self.request.user.is_staff:
             return TAQuestForm
-        else:
-            return QuestForm
+        return QuestForm
 
     def get_context_data(self, **kwargs):
         """Add the question types, for the Add buttons in the form's Submission Questions section (#2971)."""

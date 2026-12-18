@@ -38,7 +38,7 @@ from courses.models import Block, Rank, Semester
 from hackerspace_online.tests.utils import ByteDeckTenantTestCase, generate_form_data
 from notifications.models import Notification
 from quest_manager.models import Category, CommonData, Quest, QuestSubmission, XPItem
-from quest_manager.forms import SubmissionFormStaff
+from quest_manager.forms import SubmissionFormStaff, TAQuestForm
 from prerequisites.models import Prereq
 from siteconfig.models import SiteConfig
 from competencies.models import Competency, QuestCompetency
@@ -3017,6 +3017,25 @@ class QuestCRUDViewsTest(ByteDeckTenantTestCase):
             content = self.client.get(url).content.decode()
             self.assertNotIn('id="submission-questions"', content)
             self.assertNotIn('add_questions', content)
+
+    def test_quest_form__submission_questions_section_hidden_from_a_former_ta_still_editing_a_draft(self):
+        """A student who was a TA can still edit a draft they're the editor of, but isn't staff, so they get
+        the TA form, without the Submission Questions section and its solutions and marker notes (#2971)."""
+        from questions.models import Question
+
+        former_ta = self._make_TA('former_ta_question_section')
+        quest = Quest.objects.create(**self.minimal_valid_form_data, editor=former_ta, published=False)
+        baker.make(Question, quest=quest, ordinal=1, instructions="Name a colour")
+        former_ta.profile.is_TA = False
+        former_ta.profile.save()
+        self.client.force_login(former_ta)
+
+        response = self.client.get(reverse('quests:quest_update', args=[quest.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.context['form'], TAQuestForm)
+        self.assertNotContains(response, 'id="submission-questions"')
+        self.assertNotContains(response, "Name a colour")
 
     def test_quest_create__create_and_add_questions_returns_to_the_form_at_its_questions(self):
         """Create and Add Questions saves the quest and opens its edit form at Submission Questions (#2971)."""
