@@ -341,6 +341,110 @@ class QuestionCRUDViewTest(ByteDeckTenantTestCase):
         self.assertTrue(Question.objects.filter(id=self.question1.id).exists())
 
 
+class QuestionNextUrlTest(ByteDeckTenantTestCase):
+    """The question pages return to a `next` URL when given one (#2971).
+
+    The quest form's Submission Questions section links to them with `next` set to the form,
+    so a teacher adding or editing a question from there lands back in the quest. Without
+    `next`, or with one pointing off the site, they return to the quest's question list.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        """A teacher and a quest with one question."""
+        cls.test_teacher = User.objects.create_user("test_teacher", password="password", is_staff=True)
+        cls.quest = baker.make(Quest)
+        cls.question = baker.make(Question, quest=cls.quest, ordinal=1, instructions="Q1")
+        cls.form_url = reverse("quests:quest_update", args=[cls.quest.id]) + "#submission-questions"
+        cls.list_url = reverse("questions:list", kwargs={"quest_id": cls.quest.id})
+
+    def setUp(self):
+        """Log the teacher in and set up valid question form data."""
+        self.client.force_login(self.test_teacher)
+        self.question_form_data = {
+            "type": "short_answer",
+            "instructions": "Test instructions",
+            "required": True,
+        }
+
+    def _create_url(self):
+        """The create page for a short-answer question on the quest."""
+        return reverse("questions:create", kwargs={"quest_id": self.quest.id, "question_type": "short_answer"})
+
+    def _update_url(self):
+        """The edit page for the quest's question."""
+        return reverse("questions:update", kwargs={"quest_id": self.quest.id, "pk": self.question.id})
+
+    def _delete_url(self):
+        """The delete confirmation page for the quest's question."""
+        return reverse("questions:delete", kwargs={"quest_id": self.quest.id, "pk": self.question.id})
+
+    def test_create__returns_to_next(self):
+        """A question created from the quest form goes back to the form."""
+        response = self.client.post(self._create_url(), data={**self.question_form_data, "next": self.form_url})
+
+        self.assertRedirects(response, self.form_url, fetch_redirect_response=False)
+        self.assertTrue(Question.objects.filter(quest=self.quest, instructions="Test instructions").exists())
+
+    def test_create__carries_next_through_the_form(self):
+        """The page keeps `next` for the post that saves the question, and its Cancel goes there."""
+        response = self.client.get(self._create_url(), data={"next": self.form_url})
+
+        self.assertContains(response, f'<input type="hidden" name="next" value="{self.form_url}">', html=True)
+        self.assertContains(response, f'href="{self.form_url}" role="button" class="btn btn-danger">Cancel</a>')
+
+    def test_create__without_next_returns_to_the_list(self):
+        """With no `next`, the question list is still where a new question leads, and its Cancel goes there."""
+        response = self.client.get(self._create_url())
+        self.assertNotContains(response, 'name="next"')
+        self.assertContains(response, f'href="{self.list_url}" role="button" class="btn btn-danger">Cancel</a>')
+
+        response = self.client.post(self._create_url(), data=self.question_form_data)
+        self.assertRedirects(response, self.list_url)
+
+    def test_create__ignores_next_off_the_site(self):
+        """A `next` pointing at another site is ignored, so the page can't be used to send a teacher there."""
+        response = self.client.post(
+            self._create_url(), data={**self.question_form_data, "next": "https://example.com/"})
+
+        self.assertRedirects(response, self.list_url)
+
+    def test_update__returns_to_next(self):
+        """A question edited from the quest form goes back to the form."""
+        response = self.client.post(self._update_url(), data={**self.question_form_data, "next": self.form_url})
+
+        self.assertRedirects(response, self.form_url, fetch_redirect_response=False)
+
+    def test_update__ignores_next_off_the_site(self):
+        """An edited question goes back to its list when `next` points off the site."""
+        response = self.client.post(
+            self._update_url(), data={**self.question_form_data, "next": "//example.com/"})
+
+        self.assertRedirects(response, self.list_url)
+
+    def test_delete__returns_to_next(self):
+        """A question deleted from the quest form goes back to the form."""
+        response = self.client.post(self._delete_url(), data={"next": self.form_url})
+
+        self.assertRedirects(response, self.form_url, fetch_redirect_response=False)
+        self.assertFalse(Question.objects.filter(pk=self.question.pk).exists())
+
+    def test_delete__confirmation_carries_next(self):
+        """The confirmation keeps `next` for its post, and its Cancel goes there."""
+        response = self.client.get(self._delete_url(), data={"next": self.form_url})
+
+        self.assertContains(response, f'<input type="hidden" name="next" value="{self.form_url}">', html=True)
+        self.assertContains(response, f'href="{self.form_url}" role="button" class="btn btn-info">Cancel</a>')
+
+    def test_delete__without_next_returns_to_the_list(self):
+        """With no `next`, deleting a question returns to the question list, and its Cancel goes there."""
+        response = self.client.get(self._delete_url())
+        self.assertContains(response, f'href="{self.list_url}" role="button" class="btn btn-info">Cancel</a>')
+
+        response = self.client.post(self._delete_url())
+        self.assertRedirects(response, self.list_url)
+
+
 class QuestionTableMoveArrowsTest(ByteDeckTenantTestCase):
     """The move arrows render only where the page can act on them (#2568).
 
@@ -404,6 +508,33 @@ class QuestionTableMoveArrowsTest(ByteDeckTenantTestCase):
         self.assertIn('title="Move up"', table)
         self.assertIn('title="Move down"', table)
 
+    def test_question_table__in_quest_form_arrows_are_buttons(self):
+        """Inside the quest's own form the arrows are buttons carrying their move URL, not forms (#2971).
+
+        A <form> can't nest in another, so the browser would drop the arrow's own form and the
+        click would submit the quest form instead.
+        """
+        table = self._render_snippet(can_reorder_questions=True, in_quest_form=True)
+
+        self.assertNotIn("<form", table)
+        move_down = reverse("questions:move", kwargs={"quest_id": self.quest.id, "pk": self.q1.id, "direction": "down"})
+        self.assertIn(f'data-move-url="{move_down}"', table)
+        self.assertIn('type="button"', table)
+
+    def test_question_table__in_quest_form_links_return_to_the_form(self):
+        """In the quest form, Edit and Delete carry `next` back to the form's Submission Questions (#2971)."""
+        table = self._render_snippet(in_quest_form=True)
+
+        back_here = f"?next={reverse('quests:quest_update', args=[self.quest.id])}%23submission-questions"
+        self.assertIn(self.q1.get_absolute_url() + back_here, table)
+        self.assertIn(reverse("questions:delete", args=[self.quest.id, self.q1.id]) + back_here, table)
+
+    def test_question_table__links_carry_no_next_elsewhere(self):
+        """Everywhere else, Edit and Delete are the plain links they were, leading back to the question list."""
+        table = self._render_snippet(can_reorder_questions=True)
+
+        self.assertNotIn("?next=", table)
+
     def test_QuestionList__renders_the_move_arrows(self):
         """The question list is the page built to reorder from, so it shows them."""
         self.client.force_login(self.test_teacher)
@@ -427,6 +558,96 @@ class QuestionTableMoveArrowsTest(ByteDeckTenantTestCase):
         self.assertContains(response, "First question")
         self.assertContains(response, "Manage Questions")
         self.assertNotContains(response, "question-move-form")
+
+
+class QuestionTableViewTest(ByteDeckTenantTestCase):
+    """Tests for QuestionTableView: the quest's question table as saved, for the reorder script to
+    redraw from after a move whose answer was lost (#2971)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """A teacher, a student, and a quest with three questions saved in the order Q2, Q1, Q3."""
+        cls.test_teacher = User.objects.create_user("test_teacher", password="password", is_staff=True)
+        cls.test_student = User.objects.create_user("test_student", password="password")
+
+        cls.quest = baker.make(Quest)
+        cls.q1 = baker.make(Question, quest=cls.quest, ordinal=2, instructions="Q1")
+        cls.q2 = baker.make(Question, quest=cls.quest, ordinal=1, instructions="Q2")
+        cls.q3 = baker.make(Question, quest=cls.quest, ordinal=3, instructions="Q3")
+
+    def _table(self, quest_id=None, **params):
+        """GET the table of the quest with quest_id (by default this one) with query params.
+
+        Returns:
+            HttpResponse: the response.
+        """
+        return self.client.get(reverse("questions:table", kwargs={"quest_id": quest_id or self.quest.id}), params)
+
+    def test_table__anonymous_redirected_to_login(self):
+        """Anonymous users are redirected to login."""
+        self.assertRedirectsLogin("questions:table", kwargs={"quest_id": self.quest.id})
+
+    def test_table__student_denied(self):
+        """A student gets a 403: the table shows the questions' solutions, and is staff-only."""
+        self.client.force_login(self.test_student)
+
+        self.assertEqual(self._table().status_code, 403)
+
+    def test_table__the_list_table_in_the_saved_order(self):
+        """The table comes back as JSON under `question_table_html`, in the saved order, with the
+        question list's move forms."""
+        self.client.force_login(self.test_teacher)
+
+        html = self._table().json()["question_table_html"]
+
+        self.assertLess(html.index("Q2"), html.index("Q1"))
+        self.assertLess(html.index("Q1"), html.index("Q3"))
+        self.assertIn("question-move-form", html)
+        self.assertNotIn("data-move-url", html)
+
+    def test_table__the_quest_form_table_when_asked(self):
+        """With `in_quest_form=1` the table is drawn as the quest form's Submission Questions
+        section draws it: move buttons rather than forms, and links that return to the form."""
+        self.client.force_login(self.test_teacher)
+
+        html = self._table(in_quest_form="1").json()["question_table_html"]
+
+        self.assertIn("data-move-url", html)
+        self.assertNotIn("question-move-form", html)
+        self.assertIn("%23submission-questions", html)
+
+    def test_table__archived_quest(self):
+        """An archived quest's table still comes back: a quest archived while its form is open
+        mustn't leave the reorder script without a table to redraw from."""
+        self.client.force_login(self.test_teacher)
+        Quest.objects.filter(pk=self.quest.pk).update(archived=True)
+
+        response = self._table()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Q1", response.json()["question_table_html"])
+
+    def test_table__unknown_quest_404(self):
+        """A quest that doesn't exist is a 404."""
+        self.client.force_login(self.test_teacher)
+
+        self.assertEqual(self._table(quest_id=self.quest.id + 1000).status_code, 404)
+
+    def test_table__read_only(self):
+        """Only GET is allowed: the view reads the table and changes nothing."""
+        self.client.force_login(self.test_teacher)
+
+        response = self.client.post(reverse("questions:table", kwargs={"quest_id": self.quest.id}))
+
+        self.assertEqual(response.status_code, 405)
+
+    def test_question_list__names_the_table_url_for_the_script(self):
+        """The question list's table carries the URL the reorder script redraws it from."""
+        self.client.force_login(self.test_teacher)
+
+        response = self.client.get(reverse("questions:list", kwargs={"quest_id": self.quest.id}))
+
+        self.assertContains(response, f'data-table-url="{reverse("questions:table", kwargs={"quest_id": self.quest.id})}"')
 
 
 class QuestionMoveViewTest(ByteDeckTenantTestCase):
@@ -606,6 +827,26 @@ class QuestionMoveViewTest(ByteDeckTenantTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self._ordinals(), {"Q1": 1, "Q2": 2, "Q3": 3})
         self.assertIn("Q1", response.json()["question_table_html"])
+
+    def test_move__ajax_from_the_quest_form_returns_its_table(self):
+        """A move posted from the quest form gets back the table as the form shows it (#2971).
+
+        The table replaces the one inside the quest's form, so its arrows must again be
+        buttons rather than nested forms, and its links must again lead back to the form.
+        """
+        self.client.force_login(self.test_teacher)
+
+        response = self.client.post(
+            reverse("questions:move", kwargs={"quest_id": self.quest.id, "pk": self.q1.id, "direction": "down"}),
+            data={"in_quest_form": "1"},
+            headers={"x-requested-with": "XMLHttpRequest"},
+        )
+
+        self.assertEqual(self._ordinals(), {"Q1": 2, "Q2": 1, "Q3": 3})
+        table = response.json()["question_table_html"]
+        self.assertNotIn("question-move-form", table)
+        self.assertIn("data-move-url", table)
+        self.assertIn("%23submission-questions", table)
 
     def test_move__a_plain_post_redirects_to_the_list(self):
         """A form post that is not an XHR redirects to the question list.

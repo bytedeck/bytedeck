@@ -407,10 +407,22 @@ class QuestFormViewMixin:
             self.object.add_simple_prereqs([quest_prereq, badge_prereq])
 
     def get_form_class(self):
-        if self.request.user.profile.is_TA:
+        """The staff form for staff who aren't TAs, and the TA form for everyone else.
+
+        Besides staff and TAs, the form is open to a quest's editor while it's a draft
+        (`Quest.is_editable`), which includes a student who was a TA when they were made its
+        editor. Only staff get the staff form, with the settings a TA can't change and the
+        Submission Questions section (whose solutions and marker notes are staff-only).
+        """
+        if self.request.user.profile.is_TA or not self.request.user.is_staff:
             return TAQuestForm
-        else:
-            return QuestForm
+        return QuestForm
+
+    def get_context_data(self, **kwargs):
+        """Add the question types, for the Add buttons in the form's Submission Questions section (#2971)."""
+        context = super().get_context_data(**kwargs)
+        context["question_type_choices"] = QuestionType.choices
+        return context
 
 
 class QuestCreate(NonPublicOnlyViewMixin, UserPassesTestMixin, QuestFormViewMixin, CreateView):
@@ -440,6 +452,21 @@ class QuestCreate(NonPublicOnlyViewMixin, UserPassesTestMixin, QuestFormViewMixi
         context["cancel_url"] = reverse("quests:quests")
         context["submit_btn_value"] = "Create"
         return context
+
+    def get_success_url(self):
+        """Open the new quest's form at its Submission Questions if the teacher asked to, otherwise the quest.
+
+        A question needs a saved quest to belong to, so the create form's Create and Add Questions
+        button (`add_questions`) saves the quest and comes back to it ready for questions (#2971).
+        A quest saved as archived goes to its page instead, as plain Create does: the edit form
+        looks quests up among those not archived, so it has no form to come back to.
+
+        Returns:
+            str: the URL to go to once the quest is created.
+        """
+        if "add_questions" in self.request.POST and not self.object.archived:
+            return reverse("quests:quest_update", args=[self.object.id]) + "#submission-questions"
+        return super().get_success_url()
 
 
 # UpdateMapMessageMixin comes before QuestFormViewMixin so that it wraps the prerequisites the form
